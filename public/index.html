@@ -436,11 +436,46 @@
   }
 
   // ── API ──
+  // In the Mac app (Tauri), calls go straight to the built-in Rust backend.
+  // In a browser, they go to the Express server as before.
+  const TAURI = window.__TAURI__;
+
+  function tauriRoute(path, method, body) {
+    let m;
+    if (path === '/api/clients' && method === 'GET') return ['list_clients'];
+    if (path === '/api/clients' && method === 'POST') return ['add_client', { name: body?.name ?? '' }];
+    if ((m = path.match(/^\/api\/clients\/(\d+)$/)) && method === 'DELETE') return ['delete_client', { id: +m[1] }];
+    if (path === '/api/sessions/start') return ['start_session', { clientId: body.client_id }];
+    if ((m = path.match(/^\/api\/sessions\/(\d+)\/stop$/))) return ['stop_session', { id: +m[1] }];
+    if ((m = path.match(/^\/api\/sessions\/(\d+)$/)) && method === 'DELETE') return ['delete_session', { id: +m[1] }];
+    if (path === '/api/log') return ['get_log'];
+    if (path === '/api/totals') return ['get_totals'];
+    throw new Error(`No route for ${method} ${path}`);
+  }
+
   async function api(path, method = 'GET', body) {
+    if (TAURI) {
+      const [cmd, args] = tauriRoute(path, method, body);
+      try {
+        return (await TAURI.core.invoke(cmd, args)) ?? { ok: true };
+      } catch (e) {
+        return { error: String(e) };
+      }
+    }
     const opts = { method, headers: { 'Content-Type': 'application/json' } };
     if (body) opts.body = JSON.stringify(body);
     const res = await fetch(path, opts);
     return res.json();
+  }
+
+  // Native dialogs in the Mac app, browser dialogs otherwise.
+  async function showAlert(msg) {
+    if (TAURI) return TAURI.dialog.message(msg, { title: 'Worktimer' });
+    alert(msg);
+  }
+  async function askConfirm(msg) {
+    if (TAURI) return TAURI.dialog.ask(msg, { title: 'Worktimer', kind: 'warning' });
+    return confirm(msg);
   }
 
   // ── CLIENTS ──
@@ -472,14 +507,14 @@
     const name = input.value.trim();
     if (!name) return;
     const c = await api('/api/clients', 'POST', { name });
-    if (c.error) { alert(c.error); return; }
+    if (c.error) { await showAlert(c.error); return; }
     input.value = '';
     clients.push(c);
     renderClients();
   }
 
   async function deleteClient(id) {
-    if (!confirm('Delete this client and all their sessions?')) return;
+    if (!(await askConfirm('Delete this client and all their sessions?'))) return;
     if (activeSession?.client_id === id) stopSession();
     await api(`/api/clients/${id}`, 'DELETE');
     clients = clients.filter(c => c.id !== id);
