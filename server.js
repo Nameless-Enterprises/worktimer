@@ -83,6 +83,15 @@ app.post('/api/sessions/start', (req, res) => {
   res.json({ id, started_at });
 });
 
+app.get('/api/sessions/active', (req, res) => {
+  res.json(get(`
+    SELECT s.id, s.client_id, s.started_at
+    FROM sessions s JOIN clients c ON s.client_id = c.id
+    WHERE s.ended_at IS NULL
+    ORDER BY s.started_at DESC LIMIT 1
+  `));
+});
+
 app.post('/api/sessions/:id/stop', (req, res) => {
   const session = get('SELECT * FROM sessions WHERE id = ?', [req.params.id]);
   if (!session) return res.status(404).json({ error: 'Session not found' });
