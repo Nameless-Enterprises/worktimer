@@ -53,6 +53,13 @@ struct StartedSession {
 }
 
 #[derive(Serialize)]
+struct ActiveSession {
+    id: i64,
+    client_id: i64,
+    started_at: String,
+}
+
+#[derive(Serialize)]
 struct StoppedSession {
     id: i64,
     duration_seconds: i64,
@@ -120,6 +127,23 @@ fn start_session(db: State<Db>, client_id: i64) -> CmdResult<StartedSession> {
     )
     .map_err(err)?;
     Ok(StartedSession { id: conn.last_insert_rowid(), started_at })
+}
+
+/// The newest session that was started but never stopped, if any. Lets the
+/// app pick up a running timer after it was quit or the Mac restarted.
+#[tauri::command]
+fn get_active_session(db: State<Db>) -> CmdResult<Option<ActiveSession>> {
+    let conn = db.0.lock().map_err(err)?;
+    conn.query_row(
+        "SELECT s.id, s.client_id, s.started_at
+         FROM sessions s JOIN clients c ON s.client_id = c.id
+         WHERE s.ended_at IS NULL
+         ORDER BY s.started_at DESC LIMIT 1",
+        [],
+        |r| Ok(ActiveSession { id: r.get(0)?, client_id: r.get(1)?, started_at: r.get(2)? }),
+    )
+    .optional()
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -211,6 +235,7 @@ pub fn run() {
             add_client,
             delete_client,
             start_session,
+            get_active_session,
             stop_session,
             delete_session,
             get_log,

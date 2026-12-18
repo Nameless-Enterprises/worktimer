@@ -446,6 +446,7 @@
     if (path === '/api/clients' && method === 'POST') return ['add_client', { name: body?.name ?? '' }];
     if ((m = path.match(/^\/api\/clients\/(\d+)$/)) && method === 'DELETE') return ['delete_client', { id: +m[1] }];
     if (path === '/api/sessions/start') return ['start_session', { clientId: body.client_id }];
+    if (path === '/api/sessions/active') return ['get_active_session'];
     if ((m = path.match(/^\/api\/sessions\/(\d+)\/stop$/))) return ['stop_session', { id: +m[1] }];
     if ((m = path.match(/^\/api\/sessions\/(\d+)$/)) && method === 'DELETE') return ['delete_session', { id: +m[1] }];
     if (path === '/api/log') return ['get_log'];
@@ -478,9 +479,18 @@
     return confirm(msg);
   }
 
+  // Lists from the backend. If a call fails, say so and show an empty list
+  // instead of leaving the page half drawn.
+  async function loadList(path, what) {
+    const data = await api(path);
+    if (Array.isArray(data)) return data;
+    await showAlert(`Couldn't load ${what}: ${data?.error ?? 'unknown error'}`);
+    return [];
+  }
+
   // ── CLIENTS ──
   async function loadClients() {
-    clients = await api('/api/clients');
+    clients = await loadList('/api/clients', 'clients');
     renderClients();
   }
 
@@ -515,8 +525,9 @@
 
   async function deleteClient(id) {
     if (!(await askConfirm('Delete this client and all their sessions?'))) return;
-    if (activeSession?.client_id === id) stopSession();
-    await api(`/api/clients/${id}`, 'DELETE');
+    if (activeSession?.client_id === id) await stopSession();
+    const res = await api(`/api/clients/${id}`, 'DELETE');
+    if (res?.error) { await showAlert(res.error); return; }
     clients = clients.filter(c => c.id !== id);
     if (selectedClientId === id) selectClient(null);
     await loadTotals();
@@ -544,21 +555,37 @@
   async function startSession() {
     if (!selectedClientId) return;
     const data = await api('/api/sessions/start', 'POST', { client_id: selectedClientId });
+    if (data?.error) { await showAlert(data.error); return; }
     activeSession = { id: data.id, client_id: selectedClientId, started_at: data.started_at };
+    showRunning();
+    await loadLog();
+  }
 
+  function showRunning() {
     document.getElementById('timerDisplay').classList.add('running');
     document.getElementById('btnStart').outerHTML =
       `<button class="btn-stop" id="btnStart" onclick="stopSession()">STOP</button>`;
+    const started = new Date(activeSession.started_at);
+    const sameDay = started.toDateString() === new Date().toDateString();
     document.getElementById('sessionNote').textContent =
-      `started ${formatTime(data.started_at)}`;
-
+      `started ${sameDay ? '' : formatDateTime(activeSession.started_at) + ' '}${formatTime(activeSession.started_at)}`;
     startTick();
-    await loadLog();
+  }
+
+  // A timer that was running when the app was closed keeps running:
+  // pick it up again instead of leaving it without an end time.
+  async function loadActiveSession() {
+    const data = await api('/api/sessions/active');
+    if (!data?.id) return;
+    activeSession = { id: data.id, client_id: data.client_id, started_at: data.started_at };
+    selectClient(data.client_id);
+    showRunning();
   }
 
   async function stopSession() {
     if (!activeSession) return;
     const data = await api(`/api/sessions/${activeSession.id}/stop`, 'POST');
+    if (data?.error) { await showAlert(data.error); return; }
     activeSession = null;
     clearInterval(timerInterval);
 
@@ -575,7 +602,9 @@
   }
 
   async function deleteSession(id) {
-    await api(`/api/sessions/${id}`, 'DELETE');
+    if (!(await askConfirm('Delete this session?'))) return;
+    const res = await api(`/api/sessions/${id}`, 'DELETE');
+    if (res?.error) { await showAlert(res.error); return; }
     await loadLog();
     await loadTotals();
     renderClients();
@@ -583,7 +612,7 @@
 
   // ── LOG ──
   async function loadLog() {
-    logData = await api('/api/log');
+    logData = await loadList('/api/log', 'the session log');
     renderLog();
   }
 
@@ -633,7 +662,7 @@
 
   // ── TOTALS ──
   async function loadTotals() {
-    totals = await api('/api/totals');
+    totals = await loadList('/api/totals', 'totals');
     renderTotals();
   }
 
@@ -668,6 +697,7 @@
   async function init() {
     await loadTotals();
     await loadClients();
+    await loadActiveSession();
     await loadLog();
   }
   init();
